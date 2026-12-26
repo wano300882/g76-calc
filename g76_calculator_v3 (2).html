@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Калькулятор резьбы G76</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 760px; margin: 20px auto; padding: 0 16px; color: #222; }
+  h1 { font-size: 22px; }
+  h2 { font-size: 18px; margin-top: 28px; }
+  label { display: block; margin-top: 10px; font-size: 14px; }
+  input, select { width: 100%; padding: 8px; box-sizing: border-box; font-size: 16px; margin-top: 4px; }
+  button { margin-top: 16px; padding: 10px 16px; font-size: 16px; cursor: pointer; }
+  pre { background: #f4f4f4; padding: 12px; border-radius: 6px; overflow-x: auto; font-size: 15px; margin-top: 16px; }
+  .blank { font-size: 16px; margin-top: 12px; padding: 10px; background: #eef7ee; border-radius: 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; margin-top: 8px; }
+  th, td { border: 1px solid #ccc; padding: 6px 8px; text-align: right; }
+  th { background: #f0f0f0; }
+  td.name, th.name { text-align: left; }
+  tr.selected { background: #e8f1ff; }
+  tr { cursor: pointer; }
+  .note { font-size: 13px; color: #666; margin-top: 12px; line-height: 1.4; }
+  .tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  @media (max-width: 480px) {
+    body { padding: 0 10px; }
+    table { font-size: 12px; }
+    th, td { padding: 4px 5px; }
+    pre { font-size: 13px; }
+    button { width: 100%; }
+  }
+  .err { color: #b00020; margin-top: 12px; }
+</style>
+</head>
+<body>
+<h1>Калькулятор резьбы G76 (стиль Fanuc)</h1>
+
+<label>Стандартная резьба (можно выбрать из списка)
+  <select id="preset" onchange="applyPreset()"></select>
+</label>
+
+<label>Наружный диаметр D, мм
+  <input id="d" type="number" step="any" value="20">
+</label>
+<label>Шаг резьбы P, мм
+  <input id="p" type="number" step="any" value="2.5">
+</label>
+<label>Длина резьбы L, мм (от торца Z0 вдоль оси в минус)
+  <input id="l" type="number" step="any" value="15">
+</label>
+<label>Координата Z начала (над заготовкой), мм
+  <input id="zs" type="number" step="any" value="2">
+</label>
+<label>Количество чистовых проходов m
+  <input id="m" type="number" min="0" max="99" value="1">
+</label>
+<label>Минимальная глубина прохода Δdmin, мм
+  <input id="dmin" type="number" step="any" value="0.1">
+</label>
+<label>Припуск на чистовой проход, мм
+  <input id="fin" type="number" step="any" value="0.1">
+</label>
+<label>Глубина первого прохода Δd1, мм
+  <input id="d1" type="number" step="any" value="0.3">
+</label>
+<label>Угол вершины резца a, °
+  <select id="a">
+    <option value="60" selected>60</option>
+    <option value="55">55</option>
+    <option value="30">30</option>
+    <option value="80">80</option>
+  </select>
+</label>
+<label>Фаска r (в десятых долях шага, 0–99)
+  <input id="r" type="number" min="0" max="99" value="0">
+</label>
+
+<button onclick="generate()">Сгенерировать G-код</button>
+<div id="err" class="err"></div>
+<pre id="out"></pre>
+<div id="blank" class="blank"></div>
+<button onclick="copyCode()">Копировать G-код</button>
+
+<h2>Таблица резьб и диаметров</h2>
+<div class="tablewrap"><table id="stock">
+  <thead>
+    <tr>
+      <th class="name">Резьба</th>
+      <th>Шаг, мм</th>
+      <th>D, мм</th>
+      <th>d2, мм</th>
+      <th>d3, мм</th>
+      <th>Стержень под нарезание, поле 6g, мм</th>
+    </tr>
+  </thead>
+  <tbody></tbody>
+</table></div>
+<div class="note">
+  Стержень под нарезание: диаметр от (номинал + отклонение) до номинала по ГОСТ 19258-73, поле допуска 6g. Для сталей по ГОСТ 380, 4543, 1050, 10702, 5632 и меди по ГОСТ 859. Для латуни, титановых сплавов и жаропрочных или коррозионностойких сталей по этой таблице работать нельзя: нужен расчёт по рекомендуемому приложению ГОСТ 19258-73.
+</div>
+<div class="note">
+  Средний d2 и внутренний по дну впадины d3 взяты из таблицы 1 ГОСТ 24705-2004 (ИСО 724).
+</div>
+<div class="note">
+  Формат G76 соответствует системам Fanuc (0i/18i/21i и совместимым). Перед работой проверьте формат по руководству вашей системы ЧПУ, а также режимы G97, G18 и единицы измерения (G21). Всегда сначала запускайте программу на холостом ходу.
+</div>
+
+<script>
+// Стандартные метрические резьбы: обозначение, наружный D, шаг P
+const THREADS = [
+  ["M3", 3, 0.5], ["M4", 4, 0.7], ["M5", 5, 0.8], ["M6", 6, 1.0],
+  ["M8", 8, 1.25], ["M8x1", 8, 1.0],
+  ["M10", 10, 1.5], ["M10x1.25", 10, 1.25],
+  ["M12", 12, 1.75], ["M12x1.25", 12, 1.25],
+  ["M14", 14, 2.0], ["M14x1.5", 14, 1.5],
+  ["M16", 16, 2.0], ["M16x1.5", 16, 1.5],
+  ["M18", 18, 2.5], ["M18x1.5", 18, 1.5],
+  ["M20", 20, 2.5], ["M20x2", 20, 2.0], ["M20x1.5", 20, 1.5],
+  ["M22", 22, 2.5], ["M22x1.5", 22, 1.5],
+  ["M24", 24, 3.0], ["M24x2", 24, 2.0],
+  ["M27", 27, 3.0],
+  ["M30", 30, 3.5], ["M30x2", 30, 2.0],
+  ["M36", 36, 4.0], ["M36x2", 36, 2.0],
+  ["M42", 42, 4.5], ["M48", 48, 5.0]
+];
+
+// Средний d2 и внутренний по дну впадины d3, мм: таблица 1 ГОСТ 24705-2004
+const GOST_D2_D3 = {
+  "M3": [2.675, 2.387], "M4": [3.545, 3.141], "M5": [4.480, 4.019], "M6": [5.350, 4.773],
+  "M8": [7.188, 6.466], "M8x1": [7.350, 6.773],
+  "M10": [9.026, 8.160], "M10x1.25": [9.188, 8.466],
+  "M12": [10.863, 9.853], "M12x1.25": [11.188, 10.466],
+  "M14": [12.701, 11.546], "M14x1.5": [13.026, 12.160],
+  "M16": [14.701, 13.546], "M16x1.5": [15.026, 14.160],
+  "M18": [16.376, 14.933], "M18x1.5": [17.026, 16.160],
+  "M20": [18.376, 16.933], "M20x2": [18.701, 17.546], "M20x1.5": [19.026, 18.160],
+  "M22": [20.376, 18.933], "M22x1.5": [21.026, 20.160],
+  "M24": [22.051, 20.319], "M24x2": [22.701, 21.546],
+  "M27": [25.051, 23.319],
+  "M30": [27.727, 25.706], "M30x2": [28.701, 27.546],
+  "M36": [33.402, 31.093], "M36x2": [34.701, 33.546],
+  "M42": [39.077, 36.479],
+  "M48": [44.752, 41.866]
+};
+
+// Стержень под нарезание, поле 6g: [номинал, предельное отклонение], мм
+// ГОСТ 19258-73, таблица 1 (крупный шаг) и таблица 2 (мелкий шаг)
+const BLANK_6G = {
+  "M3": [2.92, -0.06], "M4": [3.92, -0.08], "M5": [4.92, -0.10], "M6": [5.89, -0.10],
+  "M8": [7.87, -0.11], "M8x1": [7.89, -0.10],
+  "M10": [9.85, -0.12], "M10x1.25": [9.87, -0.11],
+  "M12": [11.83, -0.13], "M12x1.25": [11.87, -0.11],
+  "M14": [13.80, -0.13], "M14x1.5": [13.85, -0.12],
+  "M16": [15.80, -0.13], "M16x1.5": [15.85, -0.12],
+  "M18": [17.80, -0.18], "M18x1.5": [17.85, -0.12],
+  "M20": [19.80, -0.18], "M20x2": [19.80, -0.13], "M20x1.5": [19.85, -0.12],
+  "M22": [21.80, -0.18], "M22x1.5": [21.85, -0.12],
+  "M24": [23.79, -0.22], "M24x2": [23.80, -0.13],
+  "M27": [26.79, -0.22],
+  "M30": [29.79, -0.27], "M30x2": [29.80, -0.13],
+  "M36": [35.78, -0.32], "M36x2": [35.80, -0.13],
+  "M42": [41.78, -0.34],
+  "M48": [47.77, -0.37]
+};
+
+function fmt(x, digits) { return Number(x.toFixed(digits)).toString(); }
+
+function blankRange(name) {
+  const [nom, dev] = BLANK_6G[name];
+  return [(nom + dev).toFixed(2), nom.toFixed(2)];
+}
+
+function buildTable() {
+  const select = document.getElementById('preset');
+  const tbody = document.querySelector('#stock tbody');
+  THREADS.forEach(([name, D, P], i) => {
+    const opt = document.createElement('option');
+    opt.value = i;
+    opt.textContent = `${name} (шаг ${P})`;
+    select.appendChild(opt);
+
+    const [d2, d3] = GOST_D2_D3[name];
+    const [lo, hi] = blankRange(name);
+    const tr = document.createElement('tr');
+    tr.dataset.index = i;
+    tr.onclick = () => { select.value = i; applyPreset(); };
+    tr.innerHTML = `<td class="name">${name}</td>
+      <td>${fmt(P, 2)}</td>
+      <td>${fmt(D, 2)}</td>
+      <td>${d2.toFixed(3)}</td>
+      <td>${d3.toFixed(3)}</td>
+      <td>${lo} – ${hi}</td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+function applyPreset() {
+  const i = parseInt(document.getElementById('preset').value, 10);
+  if (isNaN(i)) return;
+  const [name, D, P] = THREADS[i];
+  document.getElementById('d').value = D;
+  document.getElementById('p').value = P;
+  document.querySelectorAll('#stock tbody tr').forEach(tr => {
+    tr.classList.toggle('selected', parseInt(tr.dataset.index, 10) === i);
+  });
+  generate();
+}
+
+function currentPresetName() {
+  const D = parseFloat(document.getElementById('d').value);
+  const P = parseFloat(document.getElementById('p').value);
+  const found = THREADS.find(([, d, p]) => d === D && p === P);
+  return found ? found[0] : null;
+}
+
+function generate() {
+  const err = document.getElementById('err');
+  const blankEl = document.getElementById('blank');
+  err.textContent = '';
+  const v = id => parseFloat(document.getElementById(id).value);
+  const D = v('d'), P = v('p'), L = v('l'), zs = v('zs');
+  const m = parseInt(document.getElementById('m').value, 10);
+  const dmin = v('dmin'), fin = v('fin'), d1 = v('d1');
+  const a = parseInt(document.getElementById('a').value, 10);
+  const r = parseInt(document.getElementById('r').value, 10);
+
+  if (!(D > 0) || !(P > 0) || !(L > 0)) {
+    err.textContent = 'Введите положительные значения D, P и L.';
+    document.getElementById('out').textContent = '';
+    blankEl.textContent = '';
+    return;
+  }
+  if (!(d1 > 0) || !(dmin > 0) || isNaN(m) || isNaN(r) || m < 0 || m > 99 || r < 0 || r > 99) {
+    err.textContent = 'Проверьте глубины проходов, количество проходов (0–99) и фаску (0–99).';
+    document.getElementById('out').textContent = '';
+    blankEl.textContent = '';
+    return;
+  }
+
+  const xs = (D + 2).toFixed(3);
+  const minor = (D - 1.22687 * P).toFixed(3);
+  const h = Math.round(0.61343 * P * 1000);
+  const q1 = Math.round(d1 * 1000);
+  const qmin = Math.round(dmin * 1000);
+
+  const mm = String(m).padStart(2, '0');
+  const rr = String(r).padStart(2, '0');
+  const aa = String(a).padStart(2, '0');
+
+  const code = [
+    `G0 X${xs} Z${zs}`,
+    `G76 P${mm}${rr}${aa} Q${qmin} R${fin}`,
+    `G76 X${minor} Z${-L} R0 P${h} Q${q1} F${P}`,
+    `G0 X${xs} Z${zs}`
+  ].join('\n');
+
+  document.getElementById('out').textContent = code;
+
+  const name = currentPresetName();
+  if (name && BLANK_6G[name]) {
+    const [lo, hi] = blankRange(name);
+    blankEl.textContent = `Диаметр заготовки (стержня) перед нарезанием ${name}, поле 6g по ГОСТ 19258-73: от ${lo} до ${hi} мм.`;
+  } else {
+    blankEl.textContent = 'Для введённых D и P нет значения в таблице ГОСТ 19258-73. Выберите резьбу из списка.';
+  }
+}
+
+function copyCode() {
+  const text = document.getElementById('out').textContent;
+  if (!text) return;
+  navigator.clipboard.writeText(text).catch(() => {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  });
+}
+
+buildTable();
+document.getElementById('preset').value = THREADS.findIndex(t => t[0] === 'M20x2.5' || t[0] === 'M20') ;
+applyPreset();
+</script>
+</body>
+</html>
